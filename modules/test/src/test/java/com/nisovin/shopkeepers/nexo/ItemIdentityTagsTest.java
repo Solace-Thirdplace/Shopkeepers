@@ -6,12 +6,17 @@ import java.util.UUID;
 import java.util.function.Predicate;
 
 import org.bukkit.Material;
+import org.bukkit.block.ShulkerBox;
 import org.bukkit.enchantments.Enchantment;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.BlockStateMeta;
+import org.bukkit.inventory.meta.BundleMeta;
 import org.bukkit.inventory.meta.Damageable;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.persistence.PersistentDataContainer;
+import org.bukkit.inventory.meta.PotionMeta;
 import org.bukkit.persistence.PersistentDataType;
+import org.bukkit.potion.PotionType;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.junit.After;
 import org.junit.Assert;
@@ -394,5 +399,103 @@ public class ItemIdentityTagsTest extends AbstractBukkitTest {
 				UnmodifiableItemStack.ofNonNull(offerItem)
 		);
 		Assert.assertEquals("stock", iidOf(tradedItem));
+	}
+
+	private static ItemStack taggedPotion(PotionType potionType) {
+		ItemStack potion = new ItemStack(Material.SPLASH_POTION);
+		PotionMeta potionMeta = (PotionMeta) metaOf(potion);
+		potionMeta.setBasePotionType(potionType);
+		potion.setItemMeta(potionMeta);
+		return tagged(potion, UUID.randomUUID().toString());
+	}
+
+	// A tagged shulker box filled with tagged potions, like the ones the identity system produces:
+	private static ItemStack potionShulkerBox(PotionType potionType) {
+		ItemStack shulkerBox = new ItemStack(Material.BLACK_SHULKER_BOX);
+		BlockStateMeta blockStateMeta = (BlockStateMeta) metaOf(shulkerBox);
+		ShulkerBox state = (ShulkerBox) blockStateMeta.getBlockState();
+		for (int slot = 0; slot < 27; slot++) {
+			state.getInventory().setItem(slot, taggedPotion(potionType));
+		}
+		blockStateMeta.setBlockState(state);
+		shulkerBox.setItemMeta(blockStateMeta);
+		return tagged(shulkerBox, UUID.randomUUID().toString());
+	}
+
+	@Test
+	public void testShulkerBoxesDifferingOnlyInContentTagsMatch() {
+		ItemStack offerBox = potionShulkerBox(PotionType.SWIFTNESS);
+		ItemStack stockBox = potionShulkerBox(PotionType.SWIFTNESS);
+		Assert.assertFalse("Precondition", offerBox.isSimilar(stockBox));
+
+		Assert.assertTrue(ItemIdentityTags.isSimilar(offerBox, stockBox));
+		Predicate<@Nullable ItemStack> stock = NexoIntegration.stockPredicate(
+				UnmodifiableItemStack.ofNonNull(offerBox)
+		);
+		Assert.assertTrue(stock.test(stockBox));
+		Assert.assertTrue(InventoryUtils.containsAtLeast(
+				new @Nullable ItemStack[] { stockBox },
+				stock,
+				1
+		));
+
+		// Different contents still do not match:
+		ItemStack otherBox = potionShulkerBox(PotionType.HEALING);
+		Assert.assertFalse(ItemIdentityTags.isSimilar(offerBox, otherBox));
+		Assert.assertFalse(stock.test(otherBox));
+
+		// The setting off restores the strict comparison:
+		Settings.ignoreItemIdentityTags = false;
+		Assert.assertFalse(ItemIdentityTags.isSimilar(offerBox, stockBox));
+	}
+
+	@Test
+	public void testStripRemovesContentTagsWithoutChangingTheItem() {
+		ItemStack box = potionShulkerBox(PotionType.SWIFTNESS);
+		ItemStack original = box.clone();
+		ItemStack stripped = Unsafe.assertNonNull(ItemIdentityTags.strip(box));
+		Assert.assertEquals(original, box);
+		Assert.assertFalse(ItemIdentityTags.hasTags(stripped));
+		ShulkerBox state = (ShulkerBox) ((BlockStateMeta) metaOf(stripped)).getBlockState();
+		for (ItemStack content : state.getInventory().getContents()) {
+			Assert.assertNotNull(content);
+			assert content != null;
+			Assert.assertEquals(Material.SPLASH_POTION, content.getType());
+			Assert.assertFalse(ItemIdentityTags.hasTags(content));
+		}
+	}
+
+	@Test
+	public void testBundlesDifferingOnlyInContentTagsMatch() {
+		ItemStack bundle1 = new ItemStack(Material.BUNDLE);
+		BundleMeta meta1 = (BundleMeta) metaOf(bundle1);
+		meta1.addItem(taggedElytra());
+		bundle1.setItemMeta(meta1);
+		ItemStack bundle2 = new ItemStack(Material.BUNDLE);
+		BundleMeta meta2 = (BundleMeta) metaOf(bundle2);
+		meta2.addItem(taggedElytra());
+		bundle2.setItemMeta(meta2);
+		Assert.assertFalse("Precondition", bundle1.isSimilar(bundle2));
+
+		Assert.assertTrue(ItemIdentityTags.isSimilar(bundle1, bundle2));
+	}
+
+	@Test
+	public void testMerchantCostItemDropsShulkerBoxContents() {
+		ItemStack box = potionShulkerBox(PotionType.SWIFTNESS);
+		ItemStack costItem = Unsafe.assertNonNull(ItemIdentityTags.toMerchantCostItem(box));
+		ItemStackComponentsData componentsData = ItemStackComponentsData.of(costItem);
+		Assert.assertTrue(componentsData == null || !componentsData.contains("minecraft:container"));
+		Assert.assertEquals(box.getType(), costItem.getType());
+
+		// The full comparison accepts another box with the same contents:
+		Assert.assertTrue(ItemIdentityTags.matchesRequiredItem(
+				potionShulkerBox(PotionType.SWIFTNESS),
+				UnmodifiableItemStack.ofNonNull(box)
+		));
+		Assert.assertFalse(ItemIdentityTags.matchesRequiredItem(
+				potionShulkerBox(PotionType.HEALING),
+				UnmodifiableItemStack.ofNonNull(box)
+		));
 	}
 }

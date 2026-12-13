@@ -4,13 +4,19 @@ import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
+import org.bukkit.block.BlockState;
+import org.bukkit.block.Container;
+import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.BlockStateMeta;
+import org.bukkit.inventory.meta.BundleMeta;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.persistence.PersistentDataContainer;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -45,6 +51,20 @@ public final class ItemIdentityTags {
 	 * The key of Minecraft's custom data item component.
 	 */
 	public static final String CUSTOM_DATA_COMPONENT = "minecraft:custom_data";
+
+	/**
+	 * The keys of the item components that hold other items: shulker box and bundle contents.
+	 */
+	private static final List<String> CONTENTS_COMPONENTS = List.of(
+			"minecraft:container",
+			"minecraft:bundle_contents"
+	);
+
+	/**
+	 * How deep {@link #strip(ItemStack)} descends into nested contents, such as a bundle inside a
+	 * shulker box.
+	 */
+	private static final int MAX_CONTENTS_DEPTH = 4;
 
 	/**
 	 * The identity tag keys.
@@ -164,23 +184,111 @@ public final class ItemIdentityTags {
 	 *         the identity tags
 	 */
 	public static @Nullable ItemStack strip(@ReadOnly @Nullable ItemStack itemStack) {
+		return strip(itemStack, 0);
+	}
+
+	private static @Nullable ItemStack strip(@ReadOnly @Nullable ItemStack itemStack, int depth) {
 		if (itemStack == null || !itemStack.hasItemMeta()) return itemStack;
+		boolean canHoldItems = canHoldItems(itemStack.getType());
 		// Avoids copying the item meta of items without identity tags, if possible:
 		Boolean hasTags = hasTagsWithoutItemMeta(itemStack);
-		if (hasTags != null && !hasTags) return itemStack;
-
+		if (!canHoldItems && hasTags != null && !hasTags) return itemStack;
 		ItemMeta itemMeta = itemStack.getItemMeta();
 		if (itemMeta == null) return itemStack;
+		boolean changed = false;
 		PersistentDataContainer tags = itemMeta.getPersistentDataContainer();
-		if (hasTags == null && !hasTags(tags)) return itemStack;
-
-		// The item meta is a copy, so this does not modify the given item:
-		for (NamespacedKey key : KEYS) {
-			tags.remove(key);
+		if (Boolean.TRUE.equals(hasTags) || (hasTags == null && hasTags(tags))) {
+			// The item meta is a copy, so this does not modify the given item:
+			for (NamespacedKey key : KEYS) {
+				tags.remove(key);
+			}
+			changed = true;
 		}
+		// The items inside a shulker box or bundle carry their own identity tags:
+		boolean strippedContents = canHoldItems && depth < MAX_CONTENTS_DEPTH
+				&& stripContents(itemMeta, depth);
+		if (!changed && !strippedContents) return itemStack;
 		ItemStack stripped = itemStack.clone();
 		stripped.setItemMeta(itemMeta);
+		// Bukkit's item comparison does not reliably compare the contents of a block state that was
+		// set via the item meta. Rebuilding the item from its components restores it:
+		if (strippedContents) {
+			stripped = fromComponents(stripped);
+		}
 		return stripped;
+	}
+
+	private static ItemStack fromComponents(ItemStack itemStack) {
+		ItemStackComponentsData componentsData = ItemStackComponentsData.of(itemStack);
+		if (componentsData == null) return itemStack;
+		return Compat.getProvider().deserializeItemStack(
+				ServerUtils.getDataVersion(),
+				RegistryUtils.getKeyOrThrow(itemStack.getType()),
+				itemStack.getAmount(),
+				componentsData
+		);
+	}
+
+	/**
+	 * Checks whether items of the given type can hold other items in their item data.
+	 * 
+	 * @param type
+	 *            the item type, not <code>null</code>
+	 * @return <code>true</code> for shulker boxes and bundles
+	 */
+	private static boolean canHoldItems(Material type) {
+		String name = type.name();
+		return name.endsWith("SHULKER_BOX") || name.endsWith("BUNDLE");
+	}
+
+	/**
+	 * Strips the identity tags from the items held by the given item meta.
+	 * <p>
+	 * This leaves the item meta untouched if none of the held items carried identity tags.
+	 * 
+	 * @param itemMeta
+	 *            the item meta, which is modified, not <code>null</code>
+	 * @param depth
+	 *            the current nesting depth
+	 * @return <code>true</code> if the item meta was modified
+	 */
+	private static boolean stripContents(ItemMeta itemMeta, int depth) {
+		if (itemMeta instanceof BlockStateMeta blockStateMeta) {
+			if (!blockStateMeta.hasBlockState()) return false;
+			BlockState blockState = blockStateMeta.getBlockState();
+			if (!(blockState instanceof Container container)) return false;
+			Inventory inventory = container.getSnapshotInventory();
+			@Nullable ItemStack[] contents = inventory.getContents();
+			boolean changed = false;
+			for (int i = 0; i < contents.length; i++) {
+				ItemStack item = contents[i];
+				if (item == null || ItemUtils.isEmpty(item)) continue;
+				ItemStack stripped = strip(item, depth + 1);
+				if (stripped == item) continue;
+				contents[i] = stripped;
+				changed = true;
+			}
+			if (!changed) return false;
+			inventory.setContents(contents);
+			blockStateMeta.setBlockState(blockState);
+			return true;
+		}
+		if (itemMeta instanceof BundleMeta bundleMeta) {
+			if (!bundleMeta.hasItems()) return false;
+			List<ItemStack> items = new ArrayList<>(Unsafe.<List<ItemStack>>castNonNull(bundleMeta.getItems()));
+			boolean changed = false;
+			for (int i = 0; i < items.size(); i++) {
+				ItemStack item = items.get(i);
+				ItemStack stripped = Unsafe.assertNonNull(strip(item, depth + 1));
+				if (stripped == item) continue;
+				items.set(i, stripped);
+				changed = true;
+			}
+			if (!changed) return false;
+			bundleMeta.setItems(Unsafe.cast(items));
+			return true;
+		}
+		return false;
 	}
 
 	/**
@@ -245,7 +353,13 @@ public final class ItemIdentityTags {
 		ItemStack costItem = strip(itemStack);
 		if (costItem == null || ItemUtils.isEmpty(costItem)) return costItem;
 		if (costItem.getMaxStackSize() != 1) return costItem;
-		return withoutCustomData(costItem);
+		costItem = withoutCustomData(costItem);
+		// The held items carry their own identity tags, and Minecraft compares the contents as a
+		// whole:
+		if (canHoldItems(costItem.getType())) {
+			costItem = withoutComponents(costItem, CONTENTS_COMPONENTS);
+		}
+		return costItem;
 	}
 
 	/**
@@ -259,14 +373,35 @@ public final class ItemIdentityTags {
 	 *         custom data
 	 */
 	public static ItemStack withoutCustomData(@ReadOnly ItemStack itemStack) {
+		return withoutComponents(itemStack, List.of(CUSTOM_DATA_COMPONENT));
+	}
+
+	/**
+	 * Gets the given item without the given item components.
+	 * 
+	 * @param itemStack
+	 *            the item, not <code>null</code>
+	 * @param components
+	 *            the keys of the components to remove, not <code>null</code>
+	 * @return the given item itself if it has none of the components, otherwise a copy of it
+	 *         without them
+	 */
+	private static ItemStack withoutComponents(
+			@ReadOnly ItemStack itemStack,
+			List<String> components
+	) {
 		Validate.notNull(itemStack, "itemStack is null");
 		if (ItemUtils.isEmpty(itemStack)) return itemStack;
 		ItemStackComponentsData componentsData = ItemStackComponentsData.of(itemStack);
-		if (componentsData == null || !componentsData.contains(CUSTOM_DATA_COMPONENT)) {
-			return itemStack;
+		if (componentsData == null) return itemStack;
+		boolean removed = false;
+		for (String component : components) {
+			if (componentsData.contains(component)) {
+				componentsData.remove(component);
+				removed = true;
+			}
 		}
-
-		componentsData.remove(CUSTOM_DATA_COMPONENT);
+		if (!removed) return itemStack;
 		return Compat.getProvider().deserializeItemStack(
 				ServerUtils.getDataVersion(),
 				RegistryUtils.getKeyOrThrow(itemStack.getType()),
