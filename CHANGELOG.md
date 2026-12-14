@@ -2,8 +2,10 @@
 Date format: (YYYY-MM-DD)  
 
 ## v2.28.0 (TBA)
-### Supported MC versions: 26.2, 26.1.2, 1.21.11, 1.21.10, 1.21.8, 1.21.7, 1.21.6, 1.21.5
+### Supported MC versions: 26.3, 26.2, 26.1.2, 1.21.11, 1.21.10, 1.21.8, 1.21.7, 1.21.6, 1.21.5
 
+* Update for MC 26.3.
+  * Add poplar sign and hanging sign shops.
 * Fix: A potential item duplication issue with player shops introduced in v2.28.0, caused by not properly resetting the trading state on failed trade attempts.
   * Also added a safeguard that aborts subsequent trade attempts if the previous trade was not properly ended.
 * Fix: A potential item duplication issue with player shops if multiple shop containers share the same inventory, e.g. the two chests of a double chest.
