@@ -47,8 +47,12 @@ public final class Compat {
 	// Minecraft version instead.
 	static {
 		// Registered in the order from latest to oldest.
-		// 26.4: Paper only. We run Paper forks, and a Spigot module needs a BuildTools build of Spigot 26.4.
-		register(new CompatVersion("26_4_R1_paper", "26.4", "26.4"));
+		// 26.4 and 26.4.1: Paper only. We run Paper forks, and a Spigot module needs a BuildTools build of
+		// Spigot 26.4. 26.4.1 is a hotfix release, so the 26.4 module covers it.
+		register(new CompatVersion("26_4_R1_paper", Arrays.asList(
+				new ServerVersion("26.4", "26.4"),
+				new ServerVersion("26.4.1", "26.4.1")
+		)));
 		// 26.2: The Spigot mappings version has not changed.
 		register(new CompatVersion("26_3_R1_paper", "26.3", "26.3"));
 		register(new CompatVersion("26_3_R1", "26.3", "e8ece90188c951d866bd2fffc52c803e"));
